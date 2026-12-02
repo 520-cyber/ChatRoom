@@ -1,0 +1,11 @@
+# 安装到 /etc/logrotate.d/chatroom
+/opt/chatroom/chat_history.log {
+    daily
+    rotate 14
+    compress
+    delaycompress
+    missingok
+    notifempty
+    # 服务端用常开的 ofstream 追加，必须用 copytruncate
+    copytruncate
+}

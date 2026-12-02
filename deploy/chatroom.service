@@ -1,0 +1,27 @@
+[Unit]
+Description=High-concurrency C++ chatroom
+After=network-online.target redis-server.service
+Wants=network-online.target redis-server.service
+
+[Service]
+Type=simple
+User=chatroom
+Group=chatroom
+WorkingDirectory=/opt/chatroom
+# 2 核用 2；4 核可改成 4。压测按 docs/LOADTEST.md 调整。
+ExecStart=/opt/chatroom/server 8888 2
+EnvironmentFile=/etc/chatroom.env
+Restart=always
+RestartSec=2
+LimitNOFILE=65535
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/chatroom
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

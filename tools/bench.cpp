@@ -10,6 +10,7 @@
 //   per_conn_rate = 0 表示不限速（压到饱和为止）
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -34,7 +35,8 @@
 
 namespace {
 
-constexpr int kWindow = 32;  // 每条连接最多同时在途的消息数
+std::string g_host = "127.0.0.1";  // BENCH_HOST 可覆盖
+constexpr int kWindow = 32;        // 每条连接最多同时在途的消息数
 
 int64_t nowUs() {
     return std::chrono::duration_cast<std::chrono::microseconds>(
@@ -171,7 +173,7 @@ bool doHandshake(int fd, Buf &buf) {
     uint8_t key[16];
     for (auto &k : key) k = static_cast<uint8_t>(rand() & 0xFF);
 
-    std::string req = "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\n";
+    std::string req = "GET /ws HTTP/1.1\r\nHost: " + g_host + "\r\n";
     req += "Upgrade: websocket\r\nConnection: Upgrade\r\n";
     req += "Sec-WebSocket-Key: " + base64(key, sizeof(key)) + "\r\n";
     req += "Sec-WebSocket-Version: 13\r\n\r\n";
@@ -198,19 +200,42 @@ bool doHandshake(int fd, Buf &buf) {
 }
 
 int connectTo(int port) {
-    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return -1;
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(static_cast<uint16_t>(port));
-    ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
-    if (::connect(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0) {
-        ::close(fd);
+    addrinfo hints{};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    const std::string portStr = std::to_string(port);
+
+    addrinfo *res = nullptr;
+    if (::getaddrinfo(g_host.c_str(), portStr.c_str(), &hints, &res) != 0) {
+        std::fprintf(stderr, "[连接] 无法解析目标 %s\n", g_host.c_str());
         return -1;
     }
+
+    int fd = -1;
+    for (addrinfo *p = res; p != nullptr; p = p->ai_next) {
+        fd = ::socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        if (fd < 0) continue;
+
+        const int flags = ::fcntl(fd, F_GETFL, 0);
+        ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+
+        if (::connect(fd, p->ai_addr, p->ai_addrlen) == 0) break;
+        if (errno == EINPROGRESS) {
+            pollfd pfd{fd, POLLOUT, 0};
+            if (::poll(&pfd, 1, 3000) > 0) {
+                int err = 0;
+                socklen_t len = sizeof(err);
+                if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0) break;
+            }
+        }
+        ::close(fd);
+        fd = -1;
+    }
+    ::freeaddrinfo(res);
+    if (fd < 0) return -1;
+
     int one = 1;
     ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-    ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
     return fd;
 }
 
@@ -237,14 +262,37 @@ std::atomic<int> g_ready{0};
 std::atomic<bool> g_go{false};
 std::atomic<int64_t> g_deadline{0};
 
+std::string jsonEscape(const std::string &s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (unsigned char c : s) {
+        if (c == '"' || c == '\\') {
+            out.push_back('\\');
+            out.push_back(static_cast<char>(c));
+        } else if (c < 0x20) {
+            char buf[8];
+            std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+            out += buf;
+        } else {
+            out.push_back(static_cast<char>(c));
+        }
+    }
+    return out;
+}
+
 // 单条连接登录（阻塞态完成，不进入计时）
 bool loginConn(Conn &c, int port, int globalIdx) {
     c.fd = connectTo(port);
     if (c.fd < 0) return false;
     if (!doHandshake(c.fd, c.buf)) return false;
 
-    const std::string payload =
-        "{\"type\":\"login\",\"name\":\"bench" + std::to_string(globalIdx) + "\"}";
+    std::string payload =
+        "{\"type\":\"login\",\"name\":\"bench" + std::to_string(globalIdx) + "\"";
+    if (const char *accessCode = std::getenv("BENCH_ACCESS_CODE");
+        accessCode != nullptr && *accessCode != '\0') {
+        payload += ",\"code\":\"" + jsonEscape(accessCode) + "\"";
+    }
+    payload += "}";
     if (!sendAll(c.fd, encodeMasked(1, payload, static_cast<uint32_t>(globalIdx)))) return false;
 
     const int64_t deadline = nowUs() + 10 * 1000000;
@@ -425,7 +473,11 @@ double percentile(std::vector<uint32_t> &v, double p) {
 int main(int argc, char **argv) {
     if (argc < 4) {
         std::printf("用法: %s <port> <conns> <seconds> [per_conn_rate] [client_threads]\n", argv[0]);
+        std::printf("环境变量: BENCH_HOST=目标IP/域名 BENCH_ACCESS_CODE=访问码\n");
         return 1;
+    }
+    if (const char *host = std::getenv("BENCH_HOST"); host != nullptr && *host != '\0') {
+        g_host = host;
     }
     const int port = std::atoi(argv[1]);
     const int conns = std::atoi(argv[2]);
@@ -436,6 +488,7 @@ int main(int argc, char **argv) {
     if (threads > conns) threads = conns;
 
     std::srand(12345);
+    std::printf("目标: %s:%d\n", g_host.c_str(), port);
 
     std::vector<ThreadResult> results(static_cast<size_t>(threads));
     std::vector<std::thread> pool;

@@ -6,6 +6,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -61,6 +62,12 @@ private:
     void handleChat(const ConnectionPtr &conn, const std::string &text);
     void sendHistory(const ConnectionPtr &conn);
     void appendHistory(const std::string &from, const std::string &text);
+    void releaseAllPresence();
+
+    void consoleLoop();
+    void handleConsoleLine(const std::string &line);
+    void setAccessCode(const std::string &code);
+    std::string accessCodeSnapshot() const;
 
     void broadcast(const std::string &payload);
     std::string buildMessageJson(const std::string &from, const std::string &text, bool pm) const;
@@ -69,6 +76,11 @@ private:
     int port_;
     int listenFd_ = -1;
     std::string indexHtml_;
+    std::string accessCode_;                      // 空 = 不校验访问码
+    mutable std::mutex accessCodeMtx_;             // 保护 accessCode_ 的热更新
+    std::thread consoleThread_;
+    std::atomic<bool> consoleStop_{false};
+    int64_t presenceRefreshMs_ = 10 * 60 * 1000;  // 在线昵称续期间隔
 
     std::unique_ptr<EventLoop> mainLoop_;
     std::unique_ptr<EventLoopThreadPool> ioPool_;
@@ -81,6 +93,9 @@ private:
     // 跨线程共享：登录用户索引
     mutable std::mutex userMtx_;
     std::unordered_map<std::string, std::weak_ptr<Connection>> users_;
+    // 在线人数版本号（受 userMtx_ 保护）：客户端只接受比已收到的更大的版本，
+    // 防止并发登录/退出时，旧的人数快照后到把新快照覆盖掉。
+    uint64_t onlineSeq_ = 0;
 
     // 近期群聊历史（已序列化成 JSON 片段），带锁
     mutable std::mutex historyMtx_;

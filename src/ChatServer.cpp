@@ -7,6 +7,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <poll.h>
+
 #include <atomic>
 #include <cctype>
 #include <cerrno>
@@ -15,7 +17,9 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <sstream>
 #include <string>
+#include <thread>
 
 #include "Connection.h"
 #include "Json.h"
@@ -33,6 +37,14 @@ constexpr int64_t kPingIntervalMs = 30 * 1000;   // 30s 发一次 WS ping
 constexpr size_t kMaxHistory = 200;              // 内存里保留的最近消息条数
 constexpr size_t kMaxNameBytes = 48;             // UTF-8 下约 16 个汉字
 constexpr size_t kMaxWsMessage = 8 * 1024;
+constexpr int kPresenceTtlSec = 3600;  // Redis 在线昵称 TTL，由 sweepIdle 续期
+
+// 多个 Reactor 线程都会打登录/下线日志，整行加锁避免行与行交错。
+std::mutex g_logMtx;
+void logLine(const std::string &line) {
+    std::lock_guard<std::mutex> lock(g_logMtx);
+    std::cout << line << std::endl;  // 立即 flush，journald/管道里能及时看到
+}
 
 std::string toLower(std::string s) {
     for (auto &c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -51,11 +63,49 @@ bool validName(const std::string &n) {
     return true;
 }
 
+std::string trimAscii(std::string s) {
+    auto isSpace = [](unsigned char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+    };
+    while (!s.empty() && isSpace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
+    while (!s.empty() && isSpace(static_cast<unsigned char>(s.back()))) s.pop_back();
+    return s;
+}
+
+std::string readLineFromStdin() {
+    std::string line;
+    char c = 0;
+    for (;;) {
+        const ssize_t n = ::read(STDIN_FILENO, &c, 1);
+        if (n == 0) break;
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (c == '\n') break;
+        if (c != '\r') line.push_back(c);
+    }
+    return trimAscii(line);
+}
+
+bool constantTimeEquals(const std::string &a, const std::string &b) {
+    if (a.size() != b.size()) return false;
+    unsigned char diff = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        diff |= static_cast<unsigned char>(a[i]) ^ static_cast<unsigned char>(b[i]);
+    }
+    return diff == 0;
+}
+
 std::string httpResponse(int code, const char *reason, const std::string &type,
                          const std::string &body) {
     std::string s = "HTTP/1.1 " + std::to_string(code) + " " + reason + "\r\n";
     s += "Content-Type: " + type + "\r\n";
     s += "Content-Length: " + std::to_string(body.size()) + "\r\n";
+    s += "X-Content-Type-Options: nosniff\r\n";
+    s += "X-Frame-Options: DENY\r\n";
+    s += "Referrer-Policy: no-referrer\r\n";
+    s += "Cache-Control: no-store\r\n";
     s += "Connection: close\r\n\r\n";
     s += body;
     return s;
@@ -67,6 +117,11 @@ std::string errorJson(const std::string &text) {
 
 std::string sysJson(const std::string &text) {
     return "{\"type\":\"sys\",\"text\":\"" + json::escape(text) + "\"}";
+}
+
+std::string onlineJson(size_t count, uint64_t seq) {
+    return "{\"type\":\"online\",\"count\":" + std::to_string(count) +
+           ",\"seq\":" + std::to_string(seq) + "}";
 }
 
 size_t loopIndexOf(EventLoopThreadPool &pool, EventLoop *loop) {
@@ -106,6 +161,35 @@ ChatServer::ChatServer(int port, size_t ioThreads) : port_(port) {
         if (v >= 0) g_rateLimitPerSec.store(v);  // 0 = 关闭限流
     }
 
+    if (const char *env = std::getenv("CHAT_ACCESS_CODE")) accessCode_ = env;
+
+    if (!accessCode_.empty()) {
+        std::cout << "访问码：已启用" << std::endl;
+    } else if (::isatty(STDIN_FILENO) &&
+               ::tcgetpgrp(STDIN_FILENO) == ::getpgrp()) {
+        // 仅前台终端交互；systemd/管道/后台任务不会卡在这里。
+        std::cout << "设置访问码：" << std::endl;
+        accessCode_ = readLineFromStdin();
+        std::cout << (accessCode_.empty() ? "访问码：未启用" : "访问码：已启用") << std::endl;
+    } else {
+        std::cout << "访问码：未启用" << std::endl;
+        std::cout << "[启动] 警告：未设置 CHAT_ACCESS_CODE，任何拿到地址的人都能登录\n";
+    }
+
+    if (!accessCode_.empty() &&
+        (accessCode_.size() < 16 || accessCode_.find("change-me") != std::string::npos)) {
+        std::cout << "[启动] 警告：访问码太短或仍是示例值，建议用 openssl rand -base64 24\n";
+    }
+
+    // 在线昵称续期间隔，默认 10 分钟；设为 0 可关闭（仅靠 TTL 自动过期）
+    if (const char *env = std::getenv("CHAT_PRESENCE_REFRESH_SEC")) {
+        const int v = std::atoi(env);
+        if (v >= 0) presenceRefreshMs_ = static_cast<int64_t>(v) * 1000;
+    }
+
+    std::string bindAddr = "0.0.0.0";
+    if (const char *env = std::getenv("CHAT_BIND")) bindAddr = env;
+
     listenFd_ = ::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (listenFd_ < 0) {
         std::cerr << "[启动] socket 失败: " << std::strerror(errno) << std::endl;
@@ -117,14 +201,18 @@ ChatServer::ChatServer(int port, size_t ioThreads) : port_(port) {
 
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
     addr.sin_port = htons(static_cast<uint16_t>(port_));
-
-    if (::bind(listenFd_, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) < 0) {
-        std::cerr << "[启动] bind " << port_ << " 失败: " << std::strerror(errno) << std::endl;
+    if (::inet_pton(AF_INET, bindAddr.c_str(), &addr.sin_addr) != 1) {
+        std::cerr << "[启动] CHAT_BIND 不是合法的 IPv4 地址: " << bindAddr << std::endl;
         std::abort();
     }
-    if (::listen(listenFd_, 1024) < 0) {
+
+    if (::bind(listenFd_, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) < 0) {
+        std::cerr << "[启动] bind " << bindAddr << ":" << port_ << " 失败: "
+                  << std::strerror(errno) << std::endl;
+        std::abort();
+    }
+    if (::listen(listenFd_, SOMAXCONN) < 0) {
         std::cerr << "[启动] listen 失败: " << std::strerror(errno) << std::endl;
         std::abort();
     }
@@ -158,15 +246,24 @@ ChatServer::ChatServer(int port, size_t ioThreads) : port_(port) {
 
     std::cout << "==============================================\n"
               << " 服务已启动\n"
-              << "   地址      : http://127.0.0.1:" << port_ << "\n"
+              << "   监听地址  : " << bindAddr << ":" << port_ << "\n"
               << "   IO 线程数 : " << ioPool_->size() << "（主从 Reactor）\n"
               << "==============================================\n"
               << std::endl;
+
+    // 前台终端可以热更新访问码；systemd/管道没有 TTY，不会启动控制台。
+    if (::isatty(STDIN_FILENO) && ::tcgetpgrp(STDIN_FILENO) == ::getpgrp()) {
+        consoleThread_ = std::thread([this] { consoleLoop(); });
+        std::cout << "[提示] 输入 help 查看访问码管理命令" << std::endl;
+    }
 }
 
 ChatServer::~ChatServer() {
+    consoleStop_.store(true, std::memory_order_relaxed);
+    if (consoleThread_.joinable()) consoleThread_.join();
     if (mainLoop_) mainLoop_->stop();
     if (ioPool_) ioPool_->stop();
+    releaseAllPresence();
     if (redis_) redis_->stop();
     diskPool_.reset();
     if (listenFd_ >= 0) ::close(listenFd_);
@@ -276,6 +373,14 @@ void ChatServer::sweepIdle(size_t loopIdx) {
             conn->sendPing();
             conn->setLastPing(now);
         }
+        // 长连接超过 TTL 时续期，避免昵称被后来的人抢走
+        if (conn->loggedIn() && presenceRefreshMs_ > 0 &&
+            now - conn->lastPresenceRefresh() >= presenceRefreshMs_) {
+            redis_->command(
+                {"EXPIRE", onlineKey(conn->user()), std::to_string(kPresenceTtlSec)},
+                nullptr, nullptr);
+            conn->setLastPresenceRefresh(now);
+        }
     }
     for (auto &conn : dying) conn->close();
 }
@@ -290,6 +395,13 @@ void ChatServer::onHttpRequest(const ConnectionPtr &conn, const HttpRequest &req
             return;
         }
         conn->send(httpResponse(200, "OK", "text/html; charset=utf-8", indexHtml_));
+        return;
+    }
+
+    if (req.method == "GET" && req.path == "/healthz") {
+        const std::string body =
+            "{\"ok\":true,\"online\":" + std::to_string(onlineCount()) + "}";
+        conn->send(httpResponse(200, "OK", "application/json; charset=utf-8", body));
         return;
     }
 
@@ -347,6 +459,15 @@ void ChatServer::onWsText(const ConnectionPtr &conn, const std::string &text) {
             conn->send(errorJson("昵称不合法（1-48 字节，不能含控制字符、@ | \\ \"）"));
             return;
         }
+        const std::string expectedCode = accessCodeSnapshot();
+        if (!expectedCode.empty()) {
+            std::string code;
+            if (!json::getString(text, "code", code) ||
+                !constantTimeEquals(code, expectedCode)) {
+                conn->send(errorJson("访问码不正确"));
+                return;
+            }
+        }
         doLogin(conn, name);
         return;
     }
@@ -375,13 +496,38 @@ void ChatServer::onWsText(const ConnectionPtr &conn, const std::string &text) {
 }
 
 void ChatServer::doLogin(const ConnectionPtr &conn, const std::string &name) {
-    // 用 SET NX EX 抢占昵称：
+    // 先查本机在线表：即使 Redis 重启导致 chat:online:* 全丢，
+    // 也不能让两个人用同一个昵称同时在线。
+    bool nameOccupied = false;
+    {
+        std::lock_guard<std::mutex> lock(userMtx_);
+        auto it = users_.find(name);
+        if (it != users_.end()) {
+            auto current = it->second.lock();
+            if (current && current->state() != Connection::State::Closed) {
+                nameOccupied = true;
+            }
+        }
+    }
+    if (nameOccupied) {
+        conn->send(errorJson("昵称已被占用，换一个吧"));
+        return;
+    }
+
+    // 用 SET NX EX 抢占昵称（TTL 由 sweepIdle 定期续期）：
     //   +OK   -> 抢到
     //   nil   -> 已有人在线
     //   !ok   -> Redis 不可用，拒绝登录（fail-closed，绝不放过未鉴权用户）
-    redis_->command({"SET", onlineKey(name), "1", "NX", "EX", "3600"}, conn->loop(),
+    redis_->command({"SET", onlineKey(name), "1", "NX", "EX", std::to_string(kPresenceTtlSec)},
+                    conn->loop(),
                     [this, conn, name](const RedisReply &reply) {
-                        if (conn->state() == Connection::State::Closed) return;
+                        if (conn->state() == Connection::State::Closed) {
+                            // 刚抢到昵称但连接已经断了：把 key 还回去，避免昵称被锁 1 小时
+                            if (reply.ok && !reply.nil) {
+                                redis_->command({"DEL", onlineKey(name)}, nullptr, nullptr);
+                            }
+                            return;
+                        }
 
                         if (!reply.ok) {
                             conn->send(errorJson("鉴权服务暂不可用，请稍后重试"));
@@ -397,21 +543,28 @@ void ChatServer::doLogin(const ConnectionPtr &conn, const std::string &name) {
 
 void ChatServer::finishLogin(const ConnectionPtr &conn, const std::string &name) {
     conn->setUser(name);
+    conn->setLastPresenceRefresh(nowMs());
 
     size_t count = 0;
+    uint64_t seq = 0;
     {
         std::lock_guard<std::mutex> lock(userMtx_);
         users_[name] = conn;
         count = users_.size();
+        seq = ++onlineSeq_;
     }
 
     std::string ok = "{\"type\":\"login_ok\",\"name\":\"" + json::escape(name) +
-                     "\",\"online\":" + std::to_string(count) + "}";
+                     "\",\"online\":" + std::to_string(count) +
+                     ",\"seq\":" + std::to_string(seq) + "}";
     conn->send(ok);
     sendHistory(conn);
     broadcast(sysJson(name + " 加入了聊天室"));
+    // 有人进来：把最新人数推给所有在线用户（含刚登录的这条连接）
+    broadcast(onlineJson(count, seq));
 
-    std::cout << "[登录] " << name << " fd=" << conn->fd() << " 在线=" << count << std::endl;
+    logLine("[登录] " + name + " fd=" + std::to_string(conn->fd()) +
+            " 在线=" + std::to_string(count));
 }
 
 void ChatServer::handleChat(const ConnectionPtr &conn, const std::string &text) {
@@ -547,6 +700,8 @@ void ChatServer::onDisconnected(const ConnectionPtr &conn, int fd) {
 
     const std::string name = conn->user();
     bool removed = false;
+    size_t count = 0;
+    uint64_t seq = 0;
     {
         std::lock_guard<std::mutex> lock(userMtx_);
         auto it = users_.find(name);
@@ -555,6 +710,8 @@ void ChatServer::onDisconnected(const ConnectionPtr &conn, int fd) {
             if (!current || current.get() == conn.get()) {
                 users_.erase(it);
                 removed = true;
+                count = users_.size();
+                seq = ++onlineSeq_;
             }
         }
     }
@@ -563,5 +720,109 @@ void ChatServer::onDisconnected(const ConnectionPtr &conn, int fd) {
     // 释放昵称占用（fire-and-forget，不需要回调）
     redis_->command({"DEL", onlineKey(name)}, nullptr, nullptr);
     broadcast(sysJson(name + " 离开了聊天室"));
-    std::cout << "[下线] " << name << " 在线=" << onlineCount() << std::endl;
+    // 有人退出：同样把最新人数推给剩下的人
+    broadcast(onlineJson(count, seq));
+    logLine("[下线] " + name + " 在线=" + std::to_string(count));
+}
+
+void ChatServer::releaseAllPresence() {
+    if (!redis_) return;
+
+    std::vector<std::string> names;
+    {
+        std::lock_guard<std::mutex> lock(userMtx_);
+        for (const auto &kv : users_) names.push_back(kv.first);
+    }
+    for (const auto &name : names) {
+        redis_->command({"DEL", onlineKey(name)}, nullptr, nullptr);
+    }
+    if (!names.empty()) {
+        std::cout << "[退出] 释放 " << names.size() << " 个在线昵称" << std::endl;
+    }
+}
+
+std::string ChatServer::accessCodeSnapshot() const {
+    std::lock_guard<std::mutex> lock(accessCodeMtx_);
+    return accessCode_;
+}
+
+void ChatServer::setAccessCode(const std::string &code) {
+    {
+        std::lock_guard<std::mutex> lock(accessCodeMtx_);
+        accessCode_ = code;
+    }
+
+    if (code.empty()) {
+        logLine("访问码：未启用");
+        return;
+    }
+
+    logLine("访问码：已启用");
+    if (code.size() < 16 || code.find("change-me") != std::string::npos) {
+        logLine("[提示] 访问码太短或仍是示例值，建议用 openssl rand -base64 24");
+    }
+    logLine("[提示] 仅当前进程生效；已在线用户保持连接，新登录使用新访问码");
+}
+
+void ChatServer::handleConsoleLine(const std::string &line) {
+    if (line.empty()) return;
+
+    std::istringstream iss(line);
+    std::string cmd;
+    iss >> cmd;
+
+    if (cmd == "setcode" || cmd == "code") {
+        std::string code;
+        std::getline(iss, code);
+        setAccessCode(trimAscii(code));
+        return;
+    }
+
+    if (cmd == "disablecode") {
+        setAccessCode("");
+        return;
+    }
+
+    if (cmd == "help") {
+        logLine("命令：\n"
+                "  setcode <新访问码>   立即更换访问码（不填则关闭）\n"
+                "  disablecode          关闭访问码\n"
+                "  help                 显示帮助");
+        return;
+    }
+
+    logLine("未知命令，输入 help 查看用法");
+}
+
+void ChatServer::consoleLoop() {
+    std::string pending;
+    char buf[512];
+
+    while (!consoleStop_.load(std::memory_order_relaxed)) {
+        pollfd pfd{STDIN_FILENO, POLLIN, 0};
+        const int r = ::poll(&pfd, 1, 500);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (r == 0) continue;
+
+        const ssize_t n = ::read(STDIN_FILENO, buf, sizeof(buf));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
+
+        pending.append(buf, static_cast<size_t>(n));
+        size_t pos = 0;
+        while ((pos = pending.find('\n')) != std::string::npos) {
+            const std::string line = trimAscii(pending.substr(0, pos));
+            pending.erase(0, pos + 1);
+            handleConsoleLine(line);
+        }
+    }
+
+    const std::string tail = trimAscii(pending);
+    if (!tail.empty()) handleConsoleLine(tail);
 }

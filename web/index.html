@@ -23,14 +23,15 @@
         }
 
         .glass-container {
-            width: 460px;
-            height: 720px;
+            /* 宽高都用 82%，面板比例自动等于电脑屏幕比例 */
+            width: 82vw;
+            height: 82vh;
             background: rgba(255, 255, 255, 0.15);
             backdrop-filter: blur(15px);
             -webkit-backdrop-filter: blur(15px);
-            border-radius: 20px;
+            border-radius: clamp(18px, 1.5vw, 32px);
             border: 1px solid rgba(255, 255, 255, 0.3);
-            box-shadow: 0 8px 32px 0 rgba(31, 38, 135, 0.37);
+            box-shadow: 0 clamp(6px, 0.5vw, 14px) clamp(22px, 2vw, 48px) 0 rgba(31, 38, 135, 0.37);
             display: flex;
             flex-direction: column;
             position: relative;
@@ -38,12 +39,13 @@
         }
 
         .header {
-            padding: 18px 20px;
+            padding: clamp(14px, 1.25vw, 28px) clamp(18px, 1.6vw, 36px);
             display: flex;
             justify-content: space-between;
             align-items: center;
+            gap: clamp(10px, 1vw, 20px);
             color: white;
-            font-size: 18px;
+            font-size: clamp(20px, 1.35vw, 34px);
             font-weight: bold;
             border-bottom: 1px solid rgba(255, 255, 255, 0.2);
         }
@@ -51,49 +53,50 @@
         .header-right {
             display: flex;
             align-items: center;
-            gap: 10px;
-            font-size: 12px;
+            gap: clamp(8px, 0.8vw, 18px);
+            font-size: clamp(12px, 0.8vw, 18px);
             font-weight: normal;
+            white-space: nowrap;
         }
 
         .dot {
-            width: 8px;
-            height: 8px;
+            width: clamp(8px, 0.6vw, 14px);
+            height: clamp(8px, 0.6vw, 14px);
             border-radius: 50%;
             background: #ff5c5c;
-            box-shadow: 0 0 8px #ff5c5c;
+            box-shadow: 0 0 clamp(6px, 0.5vw, 12px) #ff5c5c;
             transition: 0.3s;
         }
 
         .dot.on {
             background: #4ade80;
-            box-shadow: 0 0 8px #4ade80;
+            box-shadow: 0 0 clamp(6px, 0.5vw, 12px) #4ade80;
         }
 
         .chat-box {
             flex: 1;
-            padding: 18px;
+            padding: clamp(18px, 1.5vw, 36px);
             overflow-y: auto;
             display: flex;
             flex-direction: column;
-            gap: 12px;
+            gap: clamp(12px, 1vw, 26px);
         }
 
         .chat-box::-webkit-scrollbar {
-            width: 6px;
+            width: clamp(6px, 0.4vw, 10px);
         }
 
         .chat-box::-webkit-scrollbar-thumb {
             background: rgba(255, 255, 255, 0.3);
-            border-radius: 3px;
+            border-radius: 999px;
         }
 
         .message {
             max-width: 78%;
-            padding: 10px 16px;
-            border-radius: 18px;
-            font-size: 15px;
-            line-height: 1.5;
+            padding: 0.65em 1.1em;
+            border-radius: 1.15em;
+            font-size: clamp(15px, 1.1vw, 26px);
+            line-height: 1.55;
             word-wrap: break-word;
             overflow-wrap: anywhere;
             animation: fadeIn 0.2s ease-out;
@@ -115,67 +118,69 @@
             background: rgba(255, 255, 255, 0.92);
             color: #333;
             align-self: flex-start;
-            border-bottom-left-radius: 5px;
+            border-bottom-left-radius: 0.22em;
         }
 
         .msg-mine {
             background: linear-gradient(135deg, #00b09b, #96c93d);
             color: white;
             align-self: flex-end;
-            border-bottom-right-radius: 5px;
+            border-bottom-right-radius: 0.22em;
         }
 
         .msg-private {
-            border: 2px solid #ffd166;
+            border: 0.14em solid #ffd166;
         }
 
         .msg-sys {
             align-self: center;
             background: rgba(0, 0, 0, 0.18);
             color: rgba(255, 255, 255, 0.85);
-            font-size: 12px;
-            padding: 5px 14px;
-            border-radius: 12px;
+            font-size: clamp(12px, 0.8vw, 18px);
+            padding: 0.45em 1.2em;
+            border-radius: 1em;
         }
 
         .sender {
             display: block;
-            font-size: 11px;
+            font-size: 0.72em;
             opacity: 0.65;
-            margin-bottom: 3px;
+            margin-bottom: 0.2em;
         }
 
         .input-area {
-            padding: 16px;
+            padding: clamp(16px, 1.4vw, 30px);
             display: flex;
-            gap: 10px;
+            gap: clamp(10px, 0.9vw, 20px);
             border-top: 1px solid rgba(255, 255, 255, 0.2);
             background: rgba(255, 255, 255, 0.1);
         }
 
-        input[type=text] {
+        input[type=text], input[type=password] {
             flex: 1;
-            padding: 14px;
+            min-width: 0;
+            padding: clamp(14px, 1vw, 24px) clamp(18px, 1.4vw, 32px);
             border: none;
-            border-radius: 26px;
+            border-radius: 999px;
             background: rgba(255, 255, 255, 0.2);
             color: white;
-            font-size: 14px;
+            font-size: clamp(14px, 1vw, 22px);
             outline: none;
         }
 
-        input[type=text]::placeholder {
+        input[type=text]::placeholder, input[type=password]::placeholder {
             color: rgba(255, 255, 255, 0.65);
         }
 
         button {
-            width: 52px;
-            height: 48px;
+            width: clamp(48px, 3vw, 76px);
+            height: clamp(48px, 3vw, 76px);
+            flex: 0 0 auto;
             border: none;
             border-radius: 50%;
             background: linear-gradient(135deg, #00b09b, #96c93d);
             color: white;
-            font-size: 18px;
+            font-size: clamp(18px, 1.35vw, 30px);
             cursor: pointer;
             transition: 0.2s;
         }
@@ -194,48 +199,50 @@
             position: absolute;
             inset: 0;
             background: rgba(118, 75, 162, 0.96);
-            border-radius: 20px;
+            border-radius: clamp(18px, 1.5vw, 32px);
             display: flex;
             flex-direction: column;
             justify-content: center;
             align-items: center;
             z-index: 10;
-            padding: 24px;
+            padding: clamp(24px, 3vw, 64px);
         }
 
         #login-mask h2 {
             color: white;
-            margin-bottom: 8px;
-            font-size: 22px;
-            letter-spacing: 2px;
+            margin-bottom: clamp(8px, 0.7vw, 16px);
+            font-size: clamp(24px, 2vw, 44px);
+            letter-spacing: clamp(1px, 0.15vw, 4px);
         }
 
         #login-mask p {
             color: rgba(255, 255, 255, 0.7);
-            font-size: 12px;
-            margin-bottom: 22px;
+            font-size: clamp(12px, 0.85vw, 18px);
+            margin-bottom: clamp(20px, 1.8vw, 36px);
         }
 
         #login-mask input {
-            width: 82%;
-            max-width: 320px;
+            flex: 0 0 auto;
+            width: 60%;
+            max-width: 800px;
             text-align: center;
-            margin-bottom: 16px;
+            margin-bottom: clamp(16px, 1.4vw, 28px);
             background: rgba(0, 0, 0, 0.22);
         }
 
         #login-mask button {
-            width: 150px;
-            border-radius: 26px;
-            font-size: 15px;
+            width: clamp(150px, 13vw, 260px);
+            height: clamp(48px, 3vw, 68px);
+            border-radius: 999px;
+            font-size: clamp(15px, 1.1vw, 24px);
             font-weight: bold;
         }
 
         #login-error {
             color: #ffd166;
-            font-size: 12px;
-            height: 18px;
-            margin-top: 12px;
+            font-size: clamp(12px, 0.8vw, 18px);
+            min-height: 1.2em;
+            margin-top: clamp(10px, 0.9vw, 18px);
         }
     </style>
 </head>
@@ -246,6 +253,8 @@
             <h2>欢迎来到聊天室</h2>
             <p>WebSocket 长连接 · Epoll 主从 Reactor</p>
             <input type="text" id="username-input" maxlength="16" placeholder="请输入你的昵称...">
+            <input type="password" id="access-code-input" maxlength="64"
+                placeholder="访问码（未开启可留空）..." autocomplete="off">
             <button id="login-btn" onclick="doLogin()">进入聊天</button>
             <div id="login-error"></div>
         </div>
@@ -274,6 +283,7 @@
         const sendBtn = document.getElementById('send-btn');
         const loginMask = document.getElementById('login-mask');
         const usernameInput = document.getElementById('username-input');
+        const accessCodeInput = document.getElementById('access-code-input');
         const loginError = document.getElementById('login-error');
         const connDot = document.getElementById('conn-dot');
         const connText = document.getElementById('conn-text');
@@ -282,9 +292,65 @@
 
         let ws = null;              // WebSocket 实例
         let myName = '';            // 登录成功后的昵称
+        let onlineSeq = 0;          // 已应用的人数快照版本
         let wantLogin = false;      // 是否处于“已登录、需要保持在线”的状态
         let reconnectDelay = 1000;  // 重连退避
         let reconnectTimer = null;
+
+        // ---------- 邀请链接 ----------
+
+        // 支持 https://host/#code=<urlencoded-code>
+        // 用 # 而不是 ?：fragment 不会发给服务器，也不会进 Nginx access log。
+        function readCodeFromHash() {
+            const hash = location.hash.startsWith('#') ? location.hash.slice(1) : location.hash;
+            if (!hash) return '';
+            for (const part of hash.split('&')) {
+                if (!part.startsWith('code=')) continue;
+                const raw = part.slice(5);
+                try {
+                    return decodeURIComponent(raw);
+                } catch (e) {
+                    return raw;  // 非法 % 编码时保留原值，避免链接完全失效
+                }
+            }
+            return '';
+        }
+
+        const ACCESS_CODE_KEY = 'chat:access_code';
+
+        function applyInviteCode() {
+            const code = readCodeFromHash();
+            let saved = '';
+            try {
+                saved = sessionStorage.getItem(ACCESS_CODE_KEY) || '';
+            } catch (e) {
+                // 隐私模式/非 HTTP 环境可能禁用 sessionStorage，忽略即可
+            }
+
+            if (code) {
+                accessCodeInput.value = code;
+                try {
+                    sessionStorage.setItem(ACCESS_CODE_KEY, code);
+                } catch (e) {
+                    // ignore
+                }
+                // 从地址栏移除访问码，避免留在浏览器历史/截图里；
+                // sessionStorage 里保留一份，刷新页面仍能自动填入。
+                try {
+                    history.replaceState(null, '', location.pathname + location.search);
+                } catch (e) {
+                    // 某些非 HTTP 环境下 replaceState 不可用，忽略即可
+                }
+                loginError.textContent = '访问码已自动填入，起个昵称就可以进入';
+                usernameInput.focus();
+            } else if (saved) {
+                accessCodeInput.value = saved;
+                loginError.textContent = '访问码已自动填入，起个昵称就可以进入';
+                usernameInput.focus();
+            }
+        }
+
+        applyInviteCode();
 
         // ---------- 连接管理 ----------
 
@@ -310,7 +376,7 @@
                 setConnState(true, '已连接');
                 if (wantLogin && myName) {
                     // 断线重连后自动恢复身份
-                    sendJson({ type: 'login', name: myName });
+                    sendLogin();
                 }
             };
 
@@ -349,6 +415,13 @@
             }
         }
 
+        function sendLogin() {
+            const payload = { type: 'login', name: myName };
+            const code = accessCodeInput.value.trim();
+            if (code) payload.code = code;
+            sendJson(payload);
+        }
+
         // ---------- 业务 ----------
 
         function doLogin() {
@@ -360,13 +433,24 @@
             loginError.textContent = '';
             loginBtn.disabled = true;
 
+            try {
+                const code = accessCodeInput.value.trim();
+                if (code) {
+                    sessionStorage.setItem(ACCESS_CODE_KEY, code);
+                } else {
+                    sessionStorage.removeItem(ACCESS_CODE_KEY);
+                }
+            } catch (e) {
+                // ignore
+            }
+
             myName = name;
             wantLogin = true;
             connect();
 
             // 如果连接还没建立好，onopen 里会发；这里处理已经连上的情况
             if (ws && ws.readyState === WebSocket.OPEN) {
-                sendJson({ type: 'login', name });
+                sendLogin();
             }
         }
 
@@ -378,10 +462,21 @@
                     msgInput.disabled = false;
                     sendBtn.disabled = false;
                     msgInput.placeholder = `说点什么...（${myName}）`;
+                    if (typeof data.seq === 'number') onlineSeq = data.seq;
                     onlineCount.textContent = `在线 ${data.online || 1}`;
                     loginBtn.disabled = false;
                     reconnectDelay = 1000;
                     msgInput.focus();
+                    break;
+
+                case 'online':
+                    // 服务端在每次有人登录/退出后推送最新人数；
+                    // seq 用来丢弃并发乱序到达的旧快照。
+                    if (typeof data.seq === 'number') {
+                        if (data.seq < onlineSeq) break;
+                        onlineSeq = data.seq;
+                    }
+                    onlineCount.textContent = `在线 ${data.count ?? 0}`;
                     break;
 
                 case 'history':
@@ -400,7 +495,8 @@
                     break;
 
                 case 'error':
-                    if (!loginMask.style.display || loginMask.style.display === 'none') {
+                    // 登录层可见时显示在输入框下方；登录后再出错才进聊天区
+                    if (loginMask.style.display === 'none') {
                         appendSystem('⚠️ ' + data.text);
                     } else {
                         loginError.textContent = data.text;
@@ -469,6 +565,13 @@
         });
 
         usernameInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                doLogin();
+            }
+        });
+
+        accessCodeInput.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') {
                 e.preventDefault();
                 doLogin();

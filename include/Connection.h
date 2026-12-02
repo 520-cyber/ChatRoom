@@ -56,6 +56,8 @@ public:
     int64_t lastActive() const { return lastActive_; }
     int64_t lastPing() const { return lastPing_; }
     void setLastPing(int64_t t) { lastPing_ = t; }
+    int64_t lastPresenceRefresh() const { return lastPresenceRefresh_; }
+    void setLastPresenceRefresh(int64_t t) { lastPresenceRefresh_ = t; }
 
     // 简单的令牌桶限流：每秒最多 30 条消息
     bool allowMessage(int64_t now);
@@ -85,6 +87,7 @@ private:
     std::string user_;
     int64_t lastActive_ = 0;
     int64_t lastPing_ = 0;
+    int64_t lastPresenceRefresh_ = 0;
 
     bool writeEnabled_ = false;
     bool closeAfterFlush_ = false;

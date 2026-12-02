@@ -1,4 +1,4 @@
-# 高并发聊天室 · Epoll 主从 Reactor + WebSocket
+﻿# 高并发聊天室 · Epoll 主从 Reactor + WebSocket
 
 纯 C++20 手写，不依赖任何网络框架（Drogon / muduo 都没有）。前后端分离，前端是单文件
 HTML，后端是 Linux 下的 epoll 服务器。
@@ -91,6 +91,30 @@ redis-cli ping            # 期望 PONG
 
 浏览器打开 <http://127.0.0.1:8888>。
 
+> 在终端里直接运行且没有设置 `CHAT_ACCESS_CODE` 时，启动前会提示
+> `设置访问码：`；输入后打印 `访问码：已启用`，直接回车则打印
+> `访问码：未启用`。systemd/管道没有 TTY，不会交互，请用环境变量设置。
+
+### 运行时更换访问码
+
+前台终端启动后，控制台支持热更新，不需要重启服务：
+
+```text
+setcode 新访问码
+访问码：已启用
+
+setcode              # 不填访问码 = 关闭
+disablecode          # 关闭访问码
+help                 # 查看命令
+```
+
+说明：
+
+- 只对**当前进程**生效；重启后恢复启动时环境变量/交互输入的值。
+- 已经登录的用户不会被踢下线；新登录使用新访问码。
+- systemd 没有 stdin，不能使用控制台命令；改 `/etc/chatroom.env` 后
+  `sudo systemctl restart chatroom`。
+
 ### Sanitizer 构建
 
 ```bash
@@ -99,6 +123,42 @@ cmake -S . -B build-tsan -DENABLE_TSAN=ON -DCMAKE_BUILD_TYPE=Debug && cmake --bu
 # WSL 下 TSan 需要用 setarch 关闭 ASLR：
 setarch $(uname -m) -R ./build-tsan/server 8888 2
 ```
+
+### 生产部署（朋友内测）
+
+生产环境不要直接把 8888 暴露到公网。用 systemd 托管、Caddy/Nginx 做 HTTPS/WSS 反代，
+并设置访问码。仓库 `deploy/` 下提供了 systemd、Caddyfile、Nginx、logrotate 和环境变量样例：
+
+- [`deploy/README.md`](deploy/README.md)
+- [`deploy/chatroom.env.example`](deploy/chatroom.env.example)
+
+```bash
+# 生产环境至少设置：
+CHAT_BIND=127.0.0.1
+CHAT_ACCESS_CODE=<long-random-secret>
+CHAT_CLEAR_PRESENCE_ON_START=1
+```
+
+### 邀请链接（自动填访问码）
+
+前端支持从 URL fragment 读取访问码：
+
+```text
+https://chat.example.com/#code=<encodeURIComponent(访问码)>
+```
+
+访问码必须和服务端 `CHAT_ACCESS_CODE` 完全一致。建议直接用 URL 安全的随机串，
+链接里就不需要再编码：
+
+```bash
+CODE=$(openssl rand -hex 16)
+echo "CHAT_ACCESS_CODE=$CODE"
+echo "https://chat.example.com/#code=$CODE"
+```
+
+`#` 后面的内容不会发给服务器，也不会进 Nginx access log；页面读取后会从地址栏移除，
+并放进当前标签页的 `sessionStorage`，刷新页面仍能自动填入，关闭标签页后清除。
+访问码只是自动填入，服务端仍然会校验，链接本身不等于“免访问码”。
 
 ---
 
@@ -112,6 +172,7 @@ setarch $(uname -m) -R ./build-tsan/server 8888 2
 
 ```json
 {"type":"login","name":"张三"}
+{"type":"login","name":"张三","code":"访问码"}
 {"type":"msg","text":"大家好"}
 {"type":"msg","text":"@李四 这是私聊"}
 {"type":"ping"}
@@ -120,7 +181,8 @@ setarch $(uname -m) -R ./build-tsan/server 8888 2
 服务端 → 客户端：
 
 ```json
-{"type":"login_ok","name":"张三","online":3}
+{"type":"login_ok","name":"张三","online":3,"seq":12}
+{"type":"online","count":4,"seq":13}
 {"type":"history","msgs":[{"type":"msg","from":"李四","text":"hi","ts":1700000000000}]}
 {"type":"msg","from":"张三","text":"大家好","ts":1700000000000}
 {"type":"msg","from":"张三","text":"这是私聊","ts":1700000000000,"pm":true}
@@ -130,6 +192,9 @@ setarch $(uname -m) -R ./build-tsan/server 8888 2
 
 **身份不来自报文**。登录之后，服务端把这个昵称绑定在 `Connection` 上，
 后续所有消息的 `from` 都取自服务端状态，客户端无法冒充别人。
+
+服务端设置 `CHAT_ACCESS_CODE` 时，`login` 报文必须带 `code` 字段；
+未设置时可以不传。健康检查：`GET /healthz` 返回 `{"ok":true,"online":N}`。
 
 ---
 
@@ -188,8 +253,17 @@ setarch $(uname -m) -R ./build-tsan/server 8888 2
 ```bash
 ./build/server 8888 4              # 端口、从 Reactor 数量
 ./build/bench 8888 200 10 20 4     # 200 连接 / 10 秒 / 每条 20 msg/s / 4 个客户端线程
-./build/bench 8888 200 10 0 4      # 不限速，压到饱和
+./build/bench 8888 200 10 0 4      # 不限速，压到饱和（服务端需 CHAT_RATE_LIMIT=0）
+
+# 远程压测：BENCH_HOST 支持 IP/域名，BENCH_ACCESS_CODE 对应服务端访问码
+BENCH_HOST=10.0.0.12 BENCH_ACCESS_CODE=test-secret \
+  ./build/bench 8888 200 10 20 4
+
+# 服务端/压测机都要调大 fd
+ulimit -n 200000
 ```
+
+完整矩阵、指标采集、TLS/反代压测见 [`docs/LOADTEST.md`](docs/LOADTEST.md)。
 
 关键数据（WSL2 / 8 vCPU / 客户端与服务端同机，详见 [docs/BENCHMARK.md](docs/BENCHMARK.md)）：
 
@@ -204,6 +278,22 @@ setarch $(uname -m) -R ./build-tsan/server 8888 2
 eventfd 唤醒去重——4 / 8 从 Reactor 的吞吐分别提升 **57% / 66%**，
 而服务端 CPU 几乎不变。
 
+### 云上 24 小时长稳（2026-12-01）
+
+另外在阿里云 16C/32G 双机（同 VPC/AZ，1Mbps 公网仅 SSH）跑了一轮 24 小时长稳，
+服务端 16 Reactor，压测机 16 线程，客户端与服务端分离：
+
+| 场景 | 结果 |
+| --- | --- |
+| 1000 连接 × 1 msg/s × 24h | 86,400,000 条消息，86,403,861,005 帧广播，0 失败 |
+| 延迟 | P50 39.28 ms / P90 84.84 ms / P99 199.88 ms / Max 1947.84 ms |
+| 服务端资源 | CPU 8.54 / 16 核，RSS 30–57MB，fd 稳定 1040 |
+| 客户端资源 | CPU 9.11 / 16 核；RSS 49.8→418MB（bench 累积 RTT 样本） |
+| 内网 | iperf3 10.2 Gbps；发送均值约 1.0 Gbps |
+
+完整报告：[docs/BENCHMARK-24H-CLOUD.md](docs/BENCHMARK-24H-CLOUD.md)。  
+原始压缩包：[docs/bench-24h/24h-test-20261130-complete.zip](docs/bench-24h/24h-test-20261130-complete.zip)。
+
 ---
 
 ## 9. 文档索引
@@ -212,5 +302,10 @@ eventfd 唤醒去重——4 / 8 从 Reactor 的吞吐分别提升 **57% / 66%**�
 | --- | --- |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 分层、线程模型、逐文件职责、关键调用链、设计取舍、面试提纲 |
 | [`docs/BENCHMARK.md`](docs/BENCHMARK.md) | 压测环境、方法论、五组数据、优化前后对比、局限性 |
+| [docs/BENCHMARK-24H-CLOUD.md](docs/BENCHMARK-24H-CLOUD.md) | 云上 16C/32G 双机 1000×1×24h 长稳报告 |
+| [docs/bench-24h/](docs/bench-24h/) | 24h 原始 metrics/pidstat/sar/bench 压缩包与前 3 小时快照 |
+| [`docs/LOADTEST.md`](docs/LOADTEST.md) | 远程压测、访问码、测试矩阵、指标采集、TLS/反代压测 |
+| [`deploy/README.md`](deploy/README.md) | 生产部署：systemd、Caddy/Nginx、HTTPS/WSS、防火墙、logrotate |
 | [`docs/bench-raw/`](docs/bench-raw/) | 压测的原始终端输出与复现命令 |
+
 
